@@ -1,3 +1,8 @@
+> **Fork note:** `shader.sh` has been fixed to work on modern macOS. macOS still ships
+> bash 3.2 (`/bin/bash`), which lacks associative arrays (`declare -A`) and `mapfile`, so
+> the original script failed there. This fork replaces both with bash 3.2-compatible
+> equivalents (helper functions that look up active shaders via `grep`, and a `while read` loop).
+
 ## Installation
 
 Clone the repository:

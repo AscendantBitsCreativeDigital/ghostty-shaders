@@ -55,6 +55,25 @@ get_current_shader() {
     get_current_shaders | tail -1
 }
 
+# Basenames of active shaders, one per line (bash 3.2 compatible: no assoc arrays).
+active_names() {
+    local line
+    get_current_shaders | while IFS= read -r line; do
+        [[ -n "$line" ]] && basename "$line"
+    done
+    return 0
+}
+
+# is_active <name>: succeeds if the shader is in the active pipeline.
+is_active() {
+    active_names | grep -qxF -- "$1"
+}
+
+# active_position <name>: prints 1-based pipeline position (empty if inactive).
+active_position() {
+    active_names | grep -nxF -- "$1" | head -1 | cut -d: -f1 || true
+}
+
 # Atomically update the config: remove all custom-shader lines, append new ones.
 # Pass zero or more absolute paths as arguments. Zero args = remove all.
 update_config() {
@@ -182,23 +201,11 @@ fzf_pick_shaders() {
     local shaders
     shaders="$(discover_shaders)"
 
-    # Build active shader lookup
-    declare -A active_map
-    local active_lines
-    active_lines="$(get_current_shaders)"
-    if [[ -n "$active_lines" ]]; then
-        while IFS= read -r apath; do
-            local aname
-            aname="$(basename "$apath")"
-            active_map["$aname"]=1
-        done <<< "$active_lines"
-    fi
-
     # Build ordered input: active shaders first, then inactive (each group sorted)
     local active_items=()
     local inactive_items=()
     while IFS= read -r shader; do
-        if [[ -n "${active_map[$shader]+x}" ]]; then
+        if is_active "$shader"; then
             active_items+=("$shader")
         else
             inactive_items+=("$shader")
@@ -207,10 +214,10 @@ fzf_pick_shaders() {
 
     local num_active=${#active_items[@]}
     local fzf_input=""
-    for s in "${active_items[@]}"; do
+    for s in ${active_items[@]+"${active_items[@]}"}; do
         fzf_input+="$s"$'\n'
     done
-    for s in "${inactive_items[@]}"; do
+    for s in ${inactive_items[@]+"${inactive_items[@]}"}; do
         fzf_input+="$s"$'\n'
     done
     fzf_input="${fzf_input%$'\n'}"
@@ -256,28 +263,19 @@ fallback_pick_shaders() {
     local shaders
     shaders="$(discover_shaders)"
 
-    # Build active shader lookup
-    declare -A active_map
-    local active_lines
-    active_lines="$(get_current_shaders)"
-    if [[ -n "$active_lines" ]]; then
-        while IFS= read -r apath; do
-            local aname
-            aname="$(basename "$apath")"
-            active_map["$aname"]=1
-        done <<< "$active_lines"
-    fi
-
     # Store shaders in array for index lookup
     local shader_arr=()
-    mapfile -t shader_arr <<< "$shaders"
+    local line
+    while IFS= read -r line; do
+        shader_arr+=("$line")
+    done <<< "$shaders"
 
     echo "Available shaders:" >&2
     echo "" >&2
     local i=1
     for shader in "${shader_arr[@]}"; do
         local marker=" "
-        if [[ -n "${active_map[$shader]+x}" ]]; then
+        if is_active "$shader"; then
             marker="*"
         fi
         printf "  %s%2d) %s\n" "$marker" "$i" "$shader" >&2
@@ -324,20 +322,8 @@ fallback_pick_shaders() {
 # ---------- Subcommands ----------
 
 cmd_list() {
-    # Build active shader lookup with position numbers
-    declare -A active_positions
-    local active_lines
-    active_lines="$(get_current_shaders)"
-    local pos=1
-    if [[ -n "$active_lines" ]]; then
-        while IFS= read -r apath; do
-            local aname
-            aname="$(basename "$apath")"
-            active_positions["$aname"]=$pos
-            ((pos++))
-        done <<< "$active_lines"
-    fi
-    local active_count=$((pos - 1))
+    local active_count
+    active_count="$(active_names | wc -l | tr -d ' ')"
 
     local shaders
     shaders="$(discover_shaders)"
@@ -348,8 +334,9 @@ cmd_list() {
     echo ""
     while IFS= read -r shader; do
         local line
-        if [[ -n "${active_positions[$shader]+x}" ]]; then
-            local p="${active_positions[$shader]}"
+        local p
+        p="$(active_position "$shader")"
+        if [[ -n "$p" ]]; then
             line="  *${p}) $shader"
         else
             line="     $shader"
@@ -471,18 +458,16 @@ cmd_add() {
         done <<< "$active_lines"
     fi
 
-    # Build lookup set for duplicate detection
-    declare -A existing_set
-    for name in "${existing_names[@]}"; do
-        existing_set["$name"]=1
-    done
+    # Names already in the pipeline (newline-delimited) for duplicate detection
+    local existing_set
+    existing_set="$(active_names)"
 
     # Resolve and append new shaders
     local added=()
     for arg in "$@"; do
         local resolved
         resolved="$(resolve_shader "$arg")" || return 1
-        if [[ -n "${existing_set[$resolved]+x}" ]]; then
+        if echo "$existing_set" | grep -qxF -- "$resolved"; then
             echo "$resolved is already active — skipping"
             continue
         fi
@@ -492,7 +477,7 @@ cmd_add() {
             return 1
         fi
         existing_paths+=("$abs_path")
-        existing_set["$resolved"]=1
+        existing_set+=$'\n'"$resolved"
         added+=("$resolved")
     done
 
