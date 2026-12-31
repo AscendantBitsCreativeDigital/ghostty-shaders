@@ -18,23 +18,13 @@ cd ~/ghostty-shaders
 clone to the same place on each machine or re-run the picker there.
 Then reload Ghostty's config.
 
-## Already cloned, just updating
+## Updating later
 
 ```sh
 cd ~/ghostty-shaders
 git pull
+git push     # after committing changes
 ```
 
-A fresh clone of the fork has one remote, `origin`, pointing at the fork, so a
-plain `git pull` is safe. On the original machine `origin` is the upstream
-repo and the fork is named `fork`. There, use `git pull fork main` and
-`git push fork main`.
-
-## Pushing changes later
-
-```sh
-git push origin main     # on a fresh clone of the fork
-git push fork main       # on the original machine
-```
-
+`main` tracks the fork, so plain `git pull` and `git push` are safe.
 Never push to `hackr-sh/ghostty-shaders`.
