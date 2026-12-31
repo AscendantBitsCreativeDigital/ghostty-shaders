@@ -1,16 +1,14 @@
 # Getting these shaders on another computer
 
 Everything lives in the fork: https://github.com/AscendantBitsCreativeDigital/ghostty-shaders
-The work is on the `macos-bash32-fix` branch (it has the bash 3.2 fix for
-`shader.sh` and `ascendant-bits.glsl`). It has **not** been merged into `main`,
-so a plain clone gives you the wrong branch unless you check it out.
+`main` has the bash 3.2 fix for `shader.sh` and `ascendant-bits.glsl`.
 
 > Always clone the **fork**, not `hackr-sh/ghostty-shaders` (the upstream original).
 
 ## First time on a new computer
 
 ```sh
-git clone --branch macos-bash32-fix https://github.com/AscendantBitsCreativeDigital/ghostty-shaders ~/ghostty-shaders
+git clone https://github.com/AscendantBitsCreativeDigital/ghostty-shaders ~/ghostty-shaders
 cd ~/ghostty-shaders
 ./shader.sh        # interactive picker, enable ascendant-bits.glsl
 ```
@@ -24,20 +22,19 @@ Then reload Ghostty's config.
 
 ```sh
 cd ~/ghostty-shaders
-git fetch origin
-git checkout macos-bash32-fix
-git pull origin macos-bash32-fix
+git pull
 ```
 
-If this clone was made from upstream, it has two remotes. Check with
-`git remote -v` and make sure you pull from the one that points at
-`AscendantBitsCreativeDigital`. On the original machine that remote is named
-`fork`, so use `git pull fork macos-bash32-fix` there.
+A fresh clone of the fork has one remote, `origin`, pointing at the fork, so a
+plain `git pull` is safe. On the original machine `origin` is the upstream
+repo and the fork is named `fork`. There, use `git pull fork main` and
+`git push fork main`.
 
 ## Pushing changes later
 
 ```sh
-git push <your-fork-remote> macos-bash32-fix
+git push origin main     # on a fresh clone of the fork
+git push fork main       # on the original machine
 ```
 
 Never push to `hackr-sh/ghostty-shaders`.
