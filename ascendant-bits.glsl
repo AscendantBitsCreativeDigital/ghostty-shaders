@@ -2,14 +2,14 @@
 //
 // Faint binary digits drift UP the screen in brand colors. Every column is
 // fed from the ASCII bits of the word "ascendant" (9 letters x 8 bits = 72
-// bits), each column starting at a different offset, so the word is
-// constantly rotating through the stream. Ascending bits, spelling
-// "ascendant". LOL.
+// bits). Every stream has its own random speed, length and color, and each
+// glyph keeps cycling through the word's bits as it climbs, so "ascendant"
+// is constantly rotating through the ascending bits. LOL.
 //
 // Tweak the constants below.
 
 // ---- brand colors (RGB 0-1) ------------------------------------------------
-// Each stream picks one of these at random; its head glows white.
+// Each stream picks one of these at random; its head is a brighter version of that color.
 vec3 brandColor(int i) {
     if (i == 0) return vec3(0.973, 0.000, 0.051); // Red              #F8000D
     if (i == 1) return vec3(0.984, 0.443, 0.000); // Chilean Fire     #FB7100
@@ -23,11 +23,17 @@ vec3 brandColor(int i) {
 
 // ---- look & feel -----------------------------------------------------------
 const vec2  CELL        = vec2(16., 26.); // glyph cell size in pixels (w, h)
-const float SPEED       = 1.6;            // base rows per second (upward)
-const float SPEED_VAR   = 1.2;            // per-column speed variation
-const float TRAIL_ROWS  = 14.;            // length of each bit stream
-const float STREAM_ODDS = 0.55;           // 0-1, chance a stream exists
-const float INTENSITY   = 0.38;           // overall subtlety (0.2 = ghostly)
+const int   LANES       = 4;              // independent streams per column
+const float SPEED_MIN   = 1.5;            // slowest stream, rows per second (upward)
+const float SPEED_MAX   = 7.0;            // fastest stream
+const float MIN_TRAIL   = 6.;             // shortest trail, in rows
+const float MAX_TRAIL   = 20.;            // longest trail, in rows
+const float STREAM_ODDS = 0.9;            // 0-1, chance a lane spawns a stream
+const float ROTATE_MIN  = 0.6;            // word rotation through glyphs, bits/sec
+const float ROTATE_VAR  = 1.2;            // extra random rotation per column
+const float GLIDE_MIN   = 1.5;            // glyph grid scroll speed, rows/sec
+const float GLIDE_VAR   = 2.5;            // extra random scroll per column
+const float INTENSITY   = 0.26;           // overall subtlety (0.2 = ghostly)
 const float TOP_FADE    = 0.75;           // how much bits fade toward the top
 const float TERM_THRESH = 0.18;           // terminal luminance counted as "background"
 
@@ -83,6 +89,43 @@ float glyph(vec2 p, float bit) {
     return smoothstep(0.065 + aa, 0.065 - aa, d);
 }
 
+// One stream of bits, climbing. Returns brightness 0-1 for screen row r in
+// this lane. A shader has no memory between frames, so each stream's position
+// is a pure function of time: time is cut into "epochs" per lane, and every
+// epoch re-rolls (via hash) the stream's speed, length, delay and color.
+// That gives every stream its own random speed.
+//   outHead  - 1 when this row is the leading (top) bit
+//   outColor - palette index for this stream
+float lane(float col, float laneIdx, float y, float rows,
+           out float outHead, out int outColor) {
+    float seed = col * 3.17 + laneIdx * 17.31;
+    float epochLen = (rows + MAX_TRAIL) / SPEED_MIN * (1.0 + 0.5 * hash11(seed + 1.3));
+    float t = iTime + hash11(seed + 2.9) * epochLen; // desync lanes/columns
+    float epoch = floor(t / epochLen);
+    float tau = t - epoch * epochLen;
+
+    float h0 = hash21(vec2(seed, epoch));
+    float h1 = hash21(vec2(seed + 5.1, epoch));
+    float h2 = hash21(vec2(seed + 9.7, epoch));
+    float h3 = hash21(vec2(seed + 13.3, epoch));
+    float h4 = hash21(vec2(seed + 19.9, epoch));
+
+    float spd   = mix(SPEED_MIN, SPEED_MAX, h0 * h0);   // skewed toward slower
+    float trail = mix(MIN_TRAIL, MAX_TRAIL, h1);
+    float delay = h2 * epochLen * 0.25;
+    float exists = step(1. - STREAM_ODDS, h3);
+
+    // Head starts just below the screen and climbs at its own speed.
+    float headRow = spd * (tau - delay) - 1.;
+    float d = headRow - y;                              // rows behind the head
+    // Soft leading edge (no hard cutoff at the head) so motion stays smooth.
+    float inside = smoothstep(-0.8, 0.5, d) * step(d, trail) * step(delay, tau);
+
+    outHead = (1. - smoothstep(0., 1.4, d)) * inside;
+    outColor = int(floor(h4 * 8.));
+    return pow(clamp(1. - d / trail, 0., 1.), 1.8) * inside * exists;
+}
+
 void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     vec2 uv = fragCoord / iResolution.xy;
     vec4 term = texture(iChannel0, uv);
@@ -93,50 +136,45 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     float vy = fc.y / iResolution.y; // 0 = bottom of screen, 1 = top
     vec2 cell = fc / CELL;
     float col = floor(cell.x);
-    vec2 local = fract(cell);
+    float rows = iResolution.y / CELL.y;
 
-    // Per-column randomness
-    float colRnd  = hash11(col * 1.7 + 3.1);
-    float colRnd2 = hash11(col * 5.3 + 11.7);
-    float speed   = SPEED + SPEED_VAR * colRnd;
+    float colRnd = hash11(col * 1.7 + 3.1);
 
-    // "w" is a coordinate that rides upward with the stream: content fixed at
-    // w appears higher on screen as time passes (y = w + speed * t).
-    float w = cell.y - speed * iTime;
-    float row = floor(w);
+    // Each column's glyph grid scrolls up continuously (sub-cell), so digits
+    // glide instead of hopping cell to cell.
+    float sy = cell.y - (GLIDE_MIN + GLIDE_VAR * colRnd) * iTime;
+    float r = floor(sy);
+    vec2 local = vec2(fract(cell.x), fract(sy));
 
-    // Streams repeat every PERIOD rows. phase goes 0 -> 1 up the stream, so
-    // the brightest cell (phase ~ 1) is the head, leading UPWARD, with the
-    // trail fading out below it: the Matrix, in reverse.
-    float period = TRAIL_ROWS + 6. + 10. * colRnd2;
-    float u = w / period + colRnd * 17.;
-    float streamId = floor(u);
-    float phase = fract(u);
+    // Strongest of this column's lanes wins the cell.
+    float b = 0., head = 0.;
+    int pick = 0;
+    for (int l = 0; l < LANES; l++) {
+        float h; int c;
+        float v = lane(col, float(l), cell.y, rows, h, c);
+        if (v > b) { b = v; head = h; pick = c; }
+    }
 
-    float exists = step(1. - STREAM_ODDS, hash21(vec2(col, streamId)));
-    // Only the last TRAIL_ROWS rows of each period glow; the rest is dark gap.
-    float inTrail = smoothstep(1. - TRAIL_ROWS / period, 1., phase);
-    float trail = pow(inTrail, 1.6) * exists;
+    // The word rotates through every glyph: the bit index steps with time,
+    // independent of the stream's own motion, so each digit keeps cycling
+    // a s c e n d a n t ... as it climbs. Each column has its own offset/rate.
+    float rotRate = ROTATE_MIN + ROTATE_VAR * colRnd;
+    float rot = iTime * rotRate;
+    int bitIndex = int(r) + int(col) * 7 + int(colRnd * 72.) - int(floor(rot));
+    // Morph between the current bit and the next so digits never pop.
+    float g = mix(glyph(local, wordBit(bitIndex)),
+                  glyph(local, wordBit(bitIndex - 1)),
+                  smoothstep(0.55, 1.0, fract(rot)));
 
-    // Each column reads the word's bits from its own offset, advancing one bit
-    // per row. Going up a column you read: a s c e n d a n t a s c e ...
-    int bitIndex = int(row) + int(floor(col)) * 7 + int(colRnd * 72.);
-    float bit = wordBit(bitIndex);
+    // Heads are a brighter, slightly lighter version of the stream's own color.
+    vec3 base = brandColor(pick);
+    vec3 bitColor = mix(base, mix(base, vec3(1.), 0.35) * 1.3, head);
 
-    float g = glyph(local, bit);
-
-    // Head cell pops in the accent color, trail settles to primary.
-    float head = smoothstep(0.93, 1.0, phase) * exists;
-    int pick = int(floor(hash21(vec2(col + 91., streamId)) * 8.));
-    vec3 bitColor = mix(brandColor(pick), vec3(1.), head);
-
-    // Occasional flicker, plus fade toward the top of the screen
-    float flicker = 0.85 + 0.15 * sin(iTime * 6. + hash21(vec2(col, row)) * 40.);
+    float flicker = 0.93 + 0.07 * sin(iTime * 2.5 + hash11(col * 9.1) * 40.);
     float topFade = 1. - TOP_FADE * vy;
 
-    float strength = g * trail * flicker * topFade * INTENSITY;
-    // Heads are allowed to glow a touch brighter
-    strength *= 1. + 1.2 * head;
+    float strength = g * b * flicker * topFade * INTENSITY;
+    strength *= 1. + 0.7 * head;
 
     // Only draw over the terminal background, never over text
     float bg = 1. - smoothstep(TERM_THRESH * 0.6, TERM_THRESH, luminance(term.rgb));
